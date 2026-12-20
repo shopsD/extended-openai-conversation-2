@@ -151,6 +151,60 @@ _GENERIC_TOOL_ERROR_MESSAGES = {
     ),
 }
 
+# Optional tool argument: a reply written by the model that can be used
+# directly, skipping the follow-up request.
+FINAL_RESPONSE_ARG = "final_response"
+
+
+def _pop_final_response(tool_input: llm.ToolInput) -> str | None:
+    """Remove final_response from a tool call and return it, if usable."""
+    # Removed in place: tool_args is also the chat history's record of the
+    # call, and a reply that contradicts the result must not stay there for
+    # compaction and retrieval to pick up.
+    args = tool_input.tool_args
+    if not isinstance(args, dict):
+        return None
+    value = args.pop(FINAL_RESPONSE_ARG, None)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
+
+
+def _declares_final_response(function_tool: dict[str, Any]) -> bool:
+    """Return True if the function's spec opts into the final_response argument."""
+    properties = (function_tool["spec"].get("parameters") or {}).get("properties")
+    return isinstance(properties, dict) and FINAL_RESPONSE_ARG in properties
+
+
+def _reports_success(result: Any) -> bool:
+    """Return True if a result is a dict with "success": True and no error."""
+    return (
+        isinstance(result, dict)
+        and result.get("success") is True
+        and "error" not in result
+    )
+
+
+def _result_succeeded(function_config: dict[str, Any], result: Any) -> bool:
+    """Return True only if a supported function explicitly reports success."""
+    # Supported: native execute_service (one result per call, an empty list
+    # means nothing ran), native execute_service_single and scripts that set
+    # _function_result. Delayed calls run as a composite and are unsupported.
+    function_type = function_config["type"]
+    name = function_config.get("name")
+    if function_type == "native" and name == "execute_service":
+        return (
+            isinstance(result, list)
+            and bool(result)
+            and all(_reports_success(item) for item in result)
+        )
+    if function_type == "native" and name == "execute_service_single":
+        return _reports_success(result)
+    if function_type == "script":
+        return _reports_success(result)
+    return False
+
+
 _SUPPORTED_IMAGE_MIME_TYPES = {
     "image/gif",
     "image/jpeg",
@@ -1263,7 +1317,12 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
             if pending_tool_calls:
                 _LOGGER.info("Response Tool Calls %s", pending_tool_calls)
 
-            # Execute custom functions
+            # Execute the tool calls. If every call has a final_response and
+            # succeeds, those replies become the answer and the follow-up
+            # request is skipped. Disabled for structured output, which the
+            # replies would bypass.
+            final_responses: list[str] = []
+            use_final_responses = bool(pending_tool_calls) and structure is None
             for tool_input in pending_tool_calls:
                 error_reporting = self.subentry.data.get(
                     CONF_TOOL_ERROR_REPORTING, DEFAULT_TOOL_ERROR_REPORTING
@@ -1278,6 +1337,9 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                 )
 
                 if function_tool is None:
+                    # Unknown function: nothing declares final_response, but
+                    # an unused reply must not stay next to the error either
+                    _pop_final_response(tool_input)
                     tool_result_content = _tool_error_content(
                         self.entity_id,
                         tool_input,
@@ -1287,9 +1349,19 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                     chat_log.async_add_assistant_content_without_tools(
                         tool_result_content
                     )
+                    use_final_responses = False
                     continue
 
-                tool_result_content, media_parts = await self._execute_function_tool(
+                final_response = (
+                    _pop_final_response(tool_input)
+                    if _declares_final_response(function_tool)
+                    else None
+                )
+                (
+                    tool_result_content,
+                    media_parts,
+                    succeeded,
+                ) = await self._execute_function_tool(
                     function_tool,
                     tool_input,
                     chat_log,
@@ -1301,8 +1373,36 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                 if media_parts:
                     tool_media_parts[tool_input.id] = media_parts
 
+                if final_response is None or not succeeded:
+                    use_final_responses = False
+                else:
+                    final_responses.append(final_response)
+
+            if use_final_responses:
+                _LOGGER.debug(
+                    "All tool calls succeeded with a final_response. "
+                    "Skipping the follow-up request"
+                )
+                chat_log.async_add_assistant_content_without_tools(
+                    conversation.AssistantContent(
+                        agent_id=self.entity_id,
+                        content=" ".join(final_responses),
+                    )
+                )
+
             # Update messages for the next tool-call iteration.
             messages = await _build_request_messages()
+
+            if use_final_responses:
+                # No follow-up request reports usage for the tool results and
+                # the reply, so estimate it for the compaction check below.
+                estimated_tokens = _estimate_serialized_tokens(
+                    _without_embedded_media(
+                        {"messages": messages, "tools": tool_kwargs.get("tools", [])}
+                    )
+                )
+                token_usage.update(estimated_tokens, estimated_tokens)
+                break
 
             # Check if we need to continue (if there are pending tool results)
             if not chat_log.unresponded_tool_results:
@@ -1475,8 +1575,13 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
             ChatCompletionContentPartImageParam
             | ChatCompletionContentPartInputAudioParam
         ],
+        bool,
     ]:
-        """Execute a custom function."""
+        """Execute a custom function.
+
+        Return the tool result, any media parts extracted from an MCP result,
+        and whether the function positively reported success.
+        """
         arguments: dict[str, Any] = tool_input.tool_args
         error_reporting = self.subentry.data.get(
             CONF_TOOL_ERROR_REPORTING, DEFAULT_TOOL_ERROR_REPORTING
@@ -1500,7 +1605,21 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                     exception_name=str(parse_error.get("exception", "ValueError")),
                 ),
                 [],
+                False,
             )
+        if (
+            function_tool["function"]["type"] == "script"
+            and _declares_final_response(function_tool)
+            and "_function_result" in arguments
+        ):
+            # An opted-in script reports success through _function_result,
+            # so the model must not preset it. Filtered into a new dict so the
+            # chat history keeps the call as the model made it.
+            arguments = {
+                key: value
+                for key, value in arguments.items()
+                if key != "_function_result"
+            }
         function_config = function_tool["function"]
         if function_config["type"] in CONTEXT_MANAGEMENT_FUNCTION_NAMES:
             function_config = {
@@ -1559,6 +1678,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
             return (
                 _tool_error_content(self.entity_id, tool_input, err, error_reporting),
                 media_parts,
+                False,
             )
         except Exception as err:  # pylint: disable=broad-except
             return (
@@ -1573,6 +1693,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                     log_traceback=True,
                 ),
                 media_parts,
+                False,
             )
 
         try:
@@ -1598,6 +1719,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                     data=result_data,
                 ),
                 media_parts,
+                _result_succeeded(function_config, result),
             )
         except Exception as err:  # pylint: disable=broad-except
             return (
@@ -1613,6 +1735,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                     log_traceback=True,
                 ),
                 [],
+                False,
             )
 
     def should_run_in_background(self, arguments: dict[str, Any]) -> bool:
