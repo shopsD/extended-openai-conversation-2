@@ -27,6 +27,8 @@ def get_coin_id(symbol: str) -> str:
         "cardano": "cardano",
         "doge": "dogecoin",
         "dogecoin": "dogecoin",
+        "xno": "nano",
+        "nano": "nano",
     }
     return symbol_map.get(symbol.lower(), symbol.lower())
 
