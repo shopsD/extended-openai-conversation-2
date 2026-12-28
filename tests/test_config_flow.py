@@ -2,9 +2,8 @@
 
 Note: these test validate_input() and the schema-building logic directly,
 rather than driving the full flow through Home Assistant's flow manager
-(hass.config_entries.flow.async_init(...)) - that needs the real
-pytest-homeassistant-custom-component `hass` fixture, which this project's
-conftest.py currently shadows project-wide with a lightweight mock for fast
+(hass.config_entries.flow.async_init(...)) - that needs a real Home Assistant
+instance, while this project's conftest.py provides a lightweight mock for fast
 unit testing. Actually exercising the flow steps end-to-end is tracked as a
 follow-up (see issue #7) rather than attempted here with a mocked hass that
 doesn't behave like the real flow manager.
