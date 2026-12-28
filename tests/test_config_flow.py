@@ -149,6 +149,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_NAME, CONF_TOKEN
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.config_entry_oauth2_flow import AbstractOAuth2Implementation
 from homeassistant.helpers.selector import (
     BooleanSelector,
     SelectOptionDict,
@@ -1115,7 +1116,10 @@ def test_mcp_failure_reason_classifies_transport_errors(error, expected):
     assert _mcp_failure_reason(nested, "unknown_mcp_error") == expected
 
 
-async def test_oauth_reuses_credentials_for_discovered_issuer(hass):
+@pytest.mark.parametrize("supports_authorization_code", [True, False])
+async def test_oauth_reuses_credentials_for_discovered_issuer(
+    hass, supports_authorization_code
+):
     """A matching Application Credential starts authorization immediately."""
     flow = _config_flow(hass)
     flow._mcp_oauth_data = {
@@ -1124,8 +1128,13 @@ async def test_oauth_reuses_credentials_for_discovered_issuer(hass):
         "url": "https://mcp.example.com/api",
         CONF_MCP_OAUTH_ISSUER: "https://auth.example.com/",
     }
-    implementation = MagicMock()
+    implementation = (
+        MagicMock(spec=AbstractOAuth2Implementation)
+        if supports_authorization_code
+        else MagicMock()
+    )
     flow.async_step_auth = AsyncMock(return_value={"type": "external"})
+    flow._show_mcp_credentials_form = MagicMock(return_value={"type": "form"})
 
     with patch(
         "custom_components.extended_openai_conversation.config_flow."
@@ -1133,6 +1142,14 @@ async def test_oauth_reuses_credentials_for_discovered_issuer(hass):
         new=AsyncMock(return_value={"https://auth.example.com/": implementation}),
     ):
         result = await flow._async_start_mcp_oauth()
+
+    if not supports_authorization_code:
+        assert result == {"type": "form"}
+        flow._show_mcp_credentials_form.assert_called_once_with(
+            errors={"base": "oauth_credentials_unavailable"}
+        )
+        flow.async_step_auth.assert_not_awaited()
+        return
 
     assert result == {"type": "external"}
     assert flow.flow_impl is implementation
@@ -1152,7 +1169,7 @@ async def test_oauth_dynamically_registers_and_imports_credentials(hass):
         CONF_MCP_OAUTH_REGISTRATION_URL: "https://auth.example.com/register",
     }
     registration = MCPOAuthClientRegistration("generated-client", "")
-    implementation = MagicMock()
+    implementation = MagicMock(spec=AbstractOAuth2Implementation)
     flow.async_step_auth = AsyncMock(return_value={"type": "external"})
 
     with (
@@ -1192,7 +1209,10 @@ async def test_oauth_dynamically_registers_and_imports_credentials(hass):
     assert flow.flow_impl is implementation
 
 
-async def test_oauth_manual_credentials_are_imported_and_used(hass):
+@pytest.mark.parametrize("supports_authorization_code", [True, False])
+async def test_oauth_manual_credentials_are_imported_and_used(
+    hass, supports_authorization_code
+):
     """Pre-registered client credentials are persisted before authorization."""
     flow = _config_flow(hass)
     flow._mcp_oauth_data = {
@@ -1201,8 +1221,13 @@ async def test_oauth_manual_credentials_are_imported_and_used(hass):
         "url": "https://mcp.example.com/api",
         CONF_MCP_OAUTH_ISSUER: "https://auth.example.com/",
     }
-    implementation = MagicMock()
+    implementation = (
+        MagicMock(spec=AbstractOAuth2Implementation)
+        if supports_authorization_code
+        else MagicMock()
+    )
     flow.async_step_auth = AsyncMock(return_value={"type": "external"})
+    flow._show_mcp_credentials_form = MagicMock(return_value={"type": "form"})
 
     with (
         patch(
@@ -1224,12 +1249,61 @@ async def test_oauth_manual_credentials_are_imported_and_used(hass):
             }
         )
 
+    if not supports_authorization_code:
+        assert result == {"type": "form"}
+        flow._show_mcp_credentials_form.assert_called_once_with(
+            errors={"base": "oauth_credentials_unavailable"}
+        )
+        flow.async_step_auth.assert_not_awaited()
+        return
+
     assert result == {"type": "external"}
     imported = import_credential.await_args.args[2]
     assert imported.client_id == "registered-client"
     assert imported.client_secret == "secret"
     assert imported.name == "Vault credential"
     assert flow.flow_impl is implementation
+
+
+@pytest.mark.parametrize("supports_authorization_code", [True, False])
+async def test_oauth_reauth_requires_authorization_code_implementation(
+    hass, supports_authorization_code
+):
+    """Reauth only starts the browser flow for compatible implementations."""
+    flow = _config_flow(hass)
+    flow._mcp_oauth_data = {
+        "authorization_url": "https://auth.example.com/authorize",
+        "token_url": "https://auth.example.com/token",
+        "url": "https://mcp.example.com/api",
+        CONF_MCP_OAUTH_ISSUER: "https://auth.example.com/",
+    }
+    entry = MagicMock()
+    flow._get_reauth_entry = MagicMock(return_value=entry)
+    implementation = (
+        MagicMock(spec=AbstractOAuth2Implementation)
+        if supports_authorization_code
+        else MagicMock()
+    )
+    flow.async_step_auth = AsyncMock(return_value={"type": "external"})
+    flow.async_step_mcp_authenticate = AsyncMock(return_value={"type": "form"})
+
+    with patch(
+        "custom_components.extended_openai_conversation.config_flow."
+        "async_get_config_entry_implementation",
+        new=AsyncMock(return_value=implementation),
+    ) as get_implementation:
+        result = await flow.async_step_reauth_confirm({})
+
+    get_implementation.assert_awaited_once_with(hass, entry)
+    if supports_authorization_code:
+        assert result == {"type": "external"}
+        assert flow.flow_impl is implementation
+        flow.async_step_auth.assert_awaited_once_with()
+        flow.async_step_mcp_authenticate.assert_not_awaited()
+    else:
+        assert result == {"type": "form"}
+        flow.async_step_mcp_authenticate.assert_awaited_once_with()
+        flow.async_step_auth.assert_not_awaited()
 
 
 async def test_oauth_credential_save_failure_returns_localized_form(hass):
