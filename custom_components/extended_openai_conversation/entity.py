@@ -731,6 +731,11 @@ def encode_attachments(
     return encoded
 
 
+type _ToolMediaParts = list[
+    ChatCompletionContentPartImageParam | ChatCompletionContentPartInputAudioParam
+]
+
+
 class _ToolResultMedia:
     """Bind turn-local media to result objects, never provider-generated IDs."""
 
@@ -741,30 +746,20 @@ class _ToolResultMedia:
             int,
             tuple[
                 conversation.ToolResultContent,
-                list[
-                    ChatCompletionContentPartImageParam
-                    | ChatCompletionContentPartInputAudioParam
-                ],
+                _ToolMediaParts,
             ],
         ] = {}
 
     def add(
         self,
         content: conversation.ToolResultContent,
-        parts: list[
-            ChatCompletionContentPartImageParam
-            | ChatCompletionContentPartInputAudioParam
-        ],
+        parts: _ToolMediaParts,
     ) -> None:
         """Associate extracted media with the exact result that returned it."""
         if parts:
             self._bindings[id(content)] = (content, parts)
 
-    def get(
-        self, content: conversation.ToolResultContent
-    ) -> list[
-        ChatCompletionContentPartImageParam | ChatCompletionContentPartInputAudioParam
-    ]:
+    def get(self, content: conversation.ToolResultContent) -> _ToolMediaParts:
         """Return only the media belonging to this result."""
         binding = self._bindings.get(id(content))
         return binding[1] if binding is not None else []
@@ -780,6 +775,8 @@ class _ToolResultMedia:
 
     def retain(self, contents: list[conversation.Content]) -> None:
         """Release media for results removed by compaction."""
+        if not self._bindings:
+            return
         live_ids = {id(content) for content in contents}
         self._bindings = {
             key: binding for key, binding in self._bindings.items() if key in live_ids
