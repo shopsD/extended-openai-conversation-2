@@ -1188,25 +1188,40 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                         )
                     ),
                 )
+                # Conversion preserves tool-result order, but prompt placement
+                # and media insert extra messages. Map positions explicitly;
+                # provider tool-call IDs are not necessarily unique.
+                history_replacements = {
+                    history_index: replacements[request_index]
+                    for history_index, request_index in zip(
+                        (
+                            index
+                            for index, content in enumerate(chat_log.content)
+                            if isinstance(content, conversation.ToolResultContent)
+                        ),
+                        (
+                            index
+                            for index, message in enumerate(converted_messages)
+                            if message.get("role") == "tool"
+                        ),
+                        strict=True,
+                    )
+                    if request_index in replacements
+                }
                 in_current_turn = True
                 for index, content in reversed(list(enumerate(chat_log.content))):
                     if isinstance(content, conversation.UserContent):
                         in_current_turn = False
                     if not isinstance(content, conversation.ToolResultContent):
                         continue
-                    request_call_id = (
-                        _shorten_tool_call_id(content.tool_call_id)
-                        if shorten_tool_call_id
-                        else content.tool_call_id
-                    )
-                    if request_call_id in replacements:
+                    if index in history_replacements:
                         if in_current_turn:
                             tool_result_paginated = True
                         chat_log.content[index] = _make_tool_result_content(
                             content.agent_id,
                             content.tool_call_id,
                             content.tool_name,
-                            replacements[request_call_id],
+                            history_replacements[index],
                         )
             return converted_messages
 
