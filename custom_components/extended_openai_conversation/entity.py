@@ -731,25 +731,73 @@ def encode_attachments(
     return encoded
 
 
+class _ToolResultMedia:
+    """Bind turn-local media to result objects, never provider-generated IDs."""
+
+    def __init__(self) -> None:
+        # Keep strong references so removed objects cannot have their IDs reused
+        # while a binding remains in this registry.
+        self._bindings: dict[
+            int,
+            tuple[
+                conversation.ToolResultContent,
+                list[
+                    ChatCompletionContentPartImageParam
+                    | ChatCompletionContentPartInputAudioParam
+                ],
+            ],
+        ] = {}
+
+    def add(
+        self,
+        content: conversation.ToolResultContent,
+        parts: list[
+            ChatCompletionContentPartImageParam
+            | ChatCompletionContentPartInputAudioParam
+        ],
+    ) -> None:
+        """Associate extracted media with the exact result that returned it."""
+        if parts:
+            self._bindings[id(content)] = (content, parts)
+
+    def get(
+        self, content: conversation.ToolResultContent
+    ) -> list[
+        ChatCompletionContentPartImageParam | ChatCompletionContentPartInputAudioParam
+    ]:
+        """Return only the media belonging to this result."""
+        binding = self._bindings.get(id(content))
+        return binding[1] if binding is not None else []
+
+    def replace(
+        self,
+        original: conversation.ToolResultContent,
+        replacement: conversation.ToolResultContent,
+    ) -> None:
+        """Transfer media when pagination replaces a retained result object."""
+        if binding := self._bindings.pop(id(original), None):
+            self.add(replacement, binding[1])
+
+    def retain(self, contents: list[conversation.Content]) -> None:
+        """Release media for results removed by compaction."""
+        live_ids = {id(content) for content in contents}
+        self._bindings = {
+            key: binding for key, binding in self._bindings.items() if key in live_ids
+        }
+
+
 def _convert_content_to_param(
     chat_content: list[conversation.Content],
     shorten_tool_call_id: bool = False,
     attachment_parts: dict[int, list[ChatCompletionContentPartImageParam]]
     | None = None,
-    tool_media_parts: dict[
-        str,
-        list[
-            ChatCompletionContentPartImageParam
-            | ChatCompletionContentPartInputAudioParam
-        ],
-    ]
-    | None = None,
+    tool_media_parts: _ToolResultMedia | None = None,
     tool_result_overrides: dict[int, Any] | None = None,
 ) -> list[ChatCompletionMessageParam]:
     """Convert chat log content to OpenAI message format."""
     messages: list[ChatCompletionMessageParam] = []
     attachment_parts = attachment_parts or {}
-    tool_media_parts = tool_media_parts or {}
+    tool_media_parts = tool_media_parts or _ToolResultMedia()
     tool_result_overrides = tool_result_overrides or {}
     pending_tool_media: list[
         ChatCompletionContentPartTextParam
@@ -836,7 +884,7 @@ def _convert_content_to_param(
                     "content": orjson.dumps(tool_result).decode(),
                 }
             )
-            if media_parts := tool_media_parts.get(content.tool_call_id):
+            if media_parts := tool_media_parts.get(content):
                 pending_tool_media.append(
                     ChatCompletionContentPartTextParam(
                         type="text",
@@ -1020,13 +1068,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
         default_prompt_placement = self.subentry.data.get(
             CONF_MCP_DEFAULT_PROMPT_PLACEMENT
         )
-        tool_media_parts: dict[
-            str,
-            list[
-                ChatCompletionContentPartImageParam
-                | ChatCompletionContentPartInputAudioParam
-            ],
-        ] = {}
+        tool_media_parts = _ToolResultMedia()
         retrieval_enabled = (
             CONTEXT_PRESERVATION_METHOD_EMBEDDINGS
             in context_preservation_methods(
@@ -1121,6 +1163,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
         async def _build_request_messages() -> list[ChatCompletionMessageParam]:
             """Build messages again after history has potentially changed."""
             nonlocal tool_result_paginated
+            tool_media_parts.retain(chat_log.content)
             bounded_recall_result, tool_result_overrides = (
                 _bound_active_recalled_context(
                     chat_log.content,
@@ -1217,12 +1260,14 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                     if index in history_replacements:
                         if in_current_turn:
                             tool_result_paginated = True
-                        chat_log.content[index] = _make_tool_result_content(
+                        replacement = _make_tool_result_content(
                             content.agent_id,
                             content.tool_call_id,
                             content.tool_name,
                             history_replacements[index],
                         )
+                        tool_media_parts.replace(content, replacement)
+                        chat_log.content[index] = replacement
             return converted_messages
 
         messages = await _build_request_messages()
@@ -1469,8 +1514,7 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                 )
 
                 chat_log.async_add_assistant_content_without_tools(tool_result_content)
-                if media_parts:
-                    tool_media_parts[tool_input.id] = media_parts
+                tool_media_parts.add(tool_result_content, media_parts)
 
                 if final_response is None or not succeeded:
                     use_final_responses = False

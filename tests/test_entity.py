@@ -6,10 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
-from openai.types.chat import (
-    ChatCompletionContentPartImageParam,
-    ChatCompletionContentPartInputAudioParam,
-)
 import probatio as vol
 
 from custom_components.extended_openai_conversation.const import (
@@ -65,6 +61,7 @@ from custom_components.extended_openai_conversation.entity import (
     _RequestTokenUsage,
     _tool_error_payload,
     _tool_result_data,
+    _ToolResultMedia,
     encode_attachments,
 )
 from custom_components.extended_openai_conversation.exceptions import EntityAccessDenied
@@ -640,35 +637,34 @@ def test_convert_content_to_param_places_media_after_all_tool_results():
         tool_name="capture_two",
         data={"result": "image attached"},
     )
-    media_parts: dict[
-        str,
-        list[
-            ChatCompletionContentPartImageParam
-            | ChatCompletionContentPartInputAudioParam
-        ],
-    ] = {
-        "call_1": [
+    media_parts = _ToolResultMedia()
+    media_parts.add(
+        first,
+        [
             {
                 "type": "image_url",
                 "image_url": {"url": "data:image/png;base64,Zmlyc3Q="},
             }
         ],
-        "call_2": [
+    )
+    media_parts.add(
+        second,
+        [
             {
                 "type": "input_audio",
                 "input_audio": {"data": "c2Vjb25k", "format": "wav"},
             }
         ],
-    }
+    )
 
     messages = _convert_content_to_param([first, second], tool_media_parts=media_parts)
 
     assert [message["role"] for message in messages] == ["tool", "tool", "user"]
     assert messages[2]["content"] == [
         {"type": "text", "text": "Media returned by tool capture_one:"},
-        media_parts["call_1"][0],
+        media_parts.get(first)[0],
         {"type": "text", "text": "Media returned by tool capture_two:"},
-        media_parts["call_2"][0],
+        media_parts.get(second)[0],
     ]
 
 
