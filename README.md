@@ -1,15 +1,76 @@
 # EOAIC2: Extended OpenAI Conversation 2
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-[![GitHub Release](https://img.shields.io/github/v/release/outsharked/extended-openai-conversation-2)](https://github.com/outsharked/extended-openai-conversation-2/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/shopsD/extended-openai-conversation-2)](https://github.com/shopsD/extended-openai-conversation-2/releases)
 
-This is custom component of Home Assistant.
+> [!IMPORTANT]
+> **EOAIC2 is moving to [shopsD/extended_openai_conversation](https://github.com/shopsD/extended_openai_conversation).**
+> This repository will be archived at the end of January 2027. The new repository is a direct fork of
+> [@jekalmin's original project](https://github.com/jekalmin/extended_openai_conversation).
+> It brings the EOAIC2 features into the fork so we can keep up with upstream
+> changes and contribute improvements back to the original project.
 
-> **This is a continuation of
-> [jekalmin/extended_openai_conversation](https://github.com/jekalmin/extended_openai_conversation)**,
-> published as an independent repository (not a GitHub fork) because the
-> original project has gone unmaintained. Full credit for the original design
-> and implementation goes to [@jekalmin](https://github.com/jekalmin).
+## Migrating from EOAIC2
+
+> [!WARNING]
+> DO NOT DELETE OR UNINSTALL FROM THE MARKETPLACE. **If Marketplace says EOAIC2 is in use, select Cancel.**
+> **Delete and uninstall** removes your Home Assistant setup, including its
+> devices and entities. Do not delete the integration under **Settings > Devices & services** either.
+
+EOAIC2 and [the new fork](https://github.com/shopsD/extended_openai_conversation)
+both use `extended_openai_conversation`. You cannot run them side by side.
+Make a full Home Assistant backup before making any changes.
+
+### Installed through Marketplace or previously through HACS
+
+This workaround keeps your Home Assistant setup in place while Marketplace
+switches to the new repository. You will need access to your Home Assistant
+configuration directory.
+
+1. Move `custom_components/extended_openai_conversation` outside `custom_components`.
+   Keep the old folder for recovery. Renaming it to `extended_openai_conversation_old`
+   in place also worked in testing.
+2. Open the [Marketplace integration](https://my.home-assistant.io/redirect/integration/?domain=marketplace)
+   and reload **Marketplace** while the folder is absent from its original path.
+3. Check that Marketplace no longer lists EOAIC2 as installed. If it still does, disable EOAIC2 in the list.
+4. Go to **Settings > Marketplace > Add from link**. Enter
+   `https://github.com/shopsD/extended_openai_conversation` and select **Add**.
+5. Open **Extended OpenAI Conversation** by **shopsD** and select **Install**.
+   Check the repository owner because the upstream project has the same name.
+6. Once installation finishes, restart Home Assistant.
+
+If the reload or installation fails, check the original path before restarting.
+If it is missing, move the old folder back to `custom_components/extended_openai_conversation`.
+Do not overwrite an existing folder.
+
+### Installed manually
+
+1. Download and extract the [latest release of the new fork](https://github.com/shopsD/extended_openai_conversation/releases/latest).
+2. With Home Assistant stopped, move the old `custom_components/extended_openai_conversation` folder outside `custom_components` and copy the new release's folder into its place.
+3. Start Home Assistant.
+
+### After migrating
+
+Check your agents, MCP servers and settings, then test a conversation. If you
+used Marketplace, confirm that it shows `shopsD/extended_openai_conversation`
+as installed.
+
+Once you have verified the new installation, you can delete the old copy.
+If you renamed it in place, delete only `extended_openai_conversation_old`,
+then restart Home Assistant and check the integration again. Keep the active
+`custom_components/extended_openai_conversation` folder.
+
+The first upload of v4.0.0 reported `3.0.0` in Home Assistant. If Marketplace
+shows v4.0.0 but Home Assistant still shows `3.0.0`, reinstall the corrected
+v4.0.0 release from the new fork through Marketplace and restart Home Assistant.
+You do not need to repeat the migration.
+
+If your settings are missing, restore your backup and [report the issue](https://github.com/shopsD/extended_openai_conversation/issues).
+Include both versions and relevant logs with credentials and personal information removed.
+
+## About EOAIC2
+
+EOAIC2 is a custom integration for Home Assistant. Credit for the original
+design and implementation goes to [@jekalmin](https://github.com/jekalmin).
 
 Derived from
 [OpenAI Conversation](https://www.home-assistant.io/integrations/openai_conversation/)
@@ -38,79 +99,14 @@ Since OpenAI models already know how to call service of Home Assistant in
 general, you just have to let model know what devices you have by
 [exposing entities](#preparation)
 
-## Installation
+## New installations
 
-### HACS (recommended)
+If you already use EOAIC2, see [Migrating from EOAIC2](#migrating-from-eoaic2).
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=outsharked&repository=extended-openai-conversation-2&category=integration)
-
-1. Click the button above, or in Home Assistant go to HACS > Integrations > ⋮
-   (top right) > Custom repositories and add repository URL
-   `https://github.com/outsharked/extended-openai-conversation-2`, category
-   `Integration`
-2. Find "Extended OpenAI Conversation" in HACS and install it
-
-### Manual
-
-1. Copy the `extended_openai_conversation` folder from `custom_components/` into
-   `<config directory>/custom_components`
-2. Restart Home Assistant
-3. Go to Settings > Devices & Services.
-4. In the bottom right corner, select the Add Integration button.
-5. Follow the instructions on screen to complete the setup (API Key is
-   required).
-   - [Generating an API Key](https://www.home-assistant.io/integrations/openai_conversation/#generate-an-api-key)
-   - Specify "Base Url" if using OpenAI compatible servers like Azure OpenAI
-     (also with APIM), LocalAI, otherwise leave as it is.
-6. Go to Settings >
-   [Voice Assistants](https://my.home-assistant.io/redirect/voice_assistants/).
-7. Click to edit Assistant (named "Home Assistant" by default).
-8. Select "Extended OpenAI Conversation" from "Conversation agent" tab.
-   <details>
-
-   <summary>guide image</summary>
-   <img width="500" alt="스크린샷 2023-10-07 오후 6 15 29" src="https://github.com/jekalmin/extended_openai_conversation/assets/2917984/0849d241-0b82-47f6-9956-fdb82d678aca">
-
-   </details>
-
-## Migrating from the original repository
-
-This repository keeps the same integration domain
-(`extended_openai_conversation`) as the original, so it's a drop-in replacement.
-Home Assistant stores your config entry — API key, conversation agent selection,
-per-agent options (model, functions YAML, skills, etc.) — in its own internal
-storage, entirely separate from the integration's code files. Swapping the code
-underneath does **not** touch that data, so nothing needs reconfiguring.
-
-**If you installed the original manually** (copied the folder into
-`custom_components/` yourself, not through HACS): just overwrite
-`custom_components/extended_openai_conversation/` with this repository's version
-and restart Home Assistant. That's it.
-
-**If you installed the original via HACS:**
-
-1. In HACS > Integrations, find "extended_openai_conversation" (search for it if
-   it's not immediately visible) and choose **Remove** from its ⋮ menu.
-2. HACS will show a warning that the integration is currently configured, with
-   two buttons: **Ignore** and **Navigate**:
-
-   <img width="500" alt="HACS warning: Integration is configured, with Ignore and Navigate buttons" src="docs/images/migration/hacs-integration-configured-warning.png">
-
-   **Click "Ignore"** — despite the label, this proceeds with the removal, not
-   away from it. **Do not click "Navigate"**: that takes you to delete the
-   config entry first, which _would_ wipe your API key and options, and isn't
-   necessary.
-
-3. A second dialog then asks you to confirm removal. **Click "Yes, remove."**
-4. This only deletes the old code files and un-tracks it in HACS — your config
-   entry is untouched throughout. Devices & Services may briefly show the
-   integration as missing/broken until step 5; that's expected.
-5. Add _this_ repository as a custom repository and install it (see
-   [Installation](#installation) above — this step, unlike removing the
-   original, does use Custom repositories, since this repository isn't in the
-   default store), then restart Home Assistant. Your existing config entry
-   automatically picks up the new code — no need to re-add the integration or
-   redo any settings.
+For a new installation, go to **Settings > Marketplace > Add from link**.
+Enter `https://github.com/shopsD/extended_openai_conversation`, select **Add**,
+then open **Extended OpenAI Conversation** by **shopsD** and select **Install**.
+Follow the [new repository's setup instructions](https://github.com/shopsD/extended_openai_conversation#installation).
 
 ## Preparation
 
