@@ -21,8 +21,8 @@ from ..const import (
     CONF_ENTITY_FILTER_MODE,
     CONF_ENTITY_FILTER_REGEX_TIMEOUT,
     DEFAULT_ENTITY_FILTER_REGEX_TIMEOUT,
-    ENTITY_FILTER_MODE_EXCLUDE,
-    ENTITY_FILTER_MODE_INCLUDE,
+    ENTITY_FILTER_MODE_ALLOW,
+    ENTITY_FILTER_MODE_DENY,
 )
 from ..exceptions import EntityAccessDenied
 
@@ -48,7 +48,7 @@ def _regex_pattern(value: Any) -> str:
     return value
 
 
-_FILTER_MODE = vol.In((ENTITY_FILTER_MODE_EXCLUDE, ENTITY_FILTER_MODE_INCLUDE))
+_FILTER_MODE = vol.In((ENTITY_FILTER_MODE_DENY, ENTITY_FILTER_MODE_ALLOW))
 
 
 def _conditions(value: Any) -> list[Any]:
@@ -93,7 +93,7 @@ def _entity_rules(value: Any) -> dict[str, dict[str, Any]]:
 ENTITY_FILTER_SCHEMA = vol.Schema(
     {
         vol.Optional(
-            CONF_ENTITY_FILTER_MODE, default=ENTITY_FILTER_MODE_EXCLUDE
+            CONF_ENTITY_FILTER_MODE, default=ENTITY_FILTER_MODE_DENY
         ): _FILTER_MODE,
         vol.Optional(CONF_ENTITY_FILTER_ENTITIES, default=[]): _entity_rules,
         vol.Optional(CONF_ENTITY_FILTER_DENY_PATTERN, default=""): _regex_pattern,
@@ -185,7 +185,7 @@ class EntityFilter:
                 return False
 
         if (rule := self.entities.get(entity_id)) is None:
-            return self.mode == ENTITY_FILTER_MODE_EXCLUDE
+            return self.mode == ENTITY_FILTER_MODE_DENY
 
         matches = True
         if rule.conditions:
@@ -199,7 +199,7 @@ class EntityFilter:
                     entity_id,
                 )
                 return False
-        return matches if rule.mode == ENTITY_FILTER_MODE_INCLUDE else not matches
+        return matches if rule.mode == ENTITY_FILTER_MODE_ALLOW else not matches
 
     async def async_validate(
         self, hass: HomeAssistant, entity_ids: Collection[str]

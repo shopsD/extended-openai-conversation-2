@@ -243,12 +243,12 @@ class TestNativeFunctionYaml:
     async def test_execute_service_entity_filter_denies_exact_entity(
         self, hass, function, exposed_entities, llm_context
     ):
-        """An exact excluded entity is not passed to Home Assistant."""
+        """An exact denied entity is not passed to Home Assistant."""
         function_config = {
             "type": "native",
             "name": "execute_service",
             "entity_filter": {
-                "mode": "exclude",
+                "mode": "deny",
                 "entities": ["light.living_room"],
             },
         }
@@ -269,15 +269,15 @@ class TestNativeFunctionYaml:
 
         hass.services.async_call.assert_not_called()
 
-    async def test_execute_service_deny_pattern_overrides_include_mode(
+    async def test_execute_service_deny_pattern_overrides_allow_mode(
         self, hass, function, exposed_entities, llm_context
     ):
-        """A hard-deny regex overrides an entity selected in include mode."""
+        """A hard-deny regex overrides an entity selected in allow mode."""
         function_config = {
             "type": "native",
             "name": "execute_service",
             "entity_filter": {
-                "mode": "include",
+                "mode": "allow",
                 "entities": ["light.living_room"],
                 "deny_pattern": ".*living_room.*",
             },
@@ -307,7 +307,7 @@ class TestNativeFunctionYaml:
             "type": "native",
             "name": "execute_service",
             "entity_filter": {
-                "mode": "exclude",
+                "mode": "deny",
                 "entities": ["light.living_room"],
             },
         }
@@ -386,7 +386,7 @@ class TestNativeFunctionYaml:
             "type": "native",
             "name": "execute_service",
             "entity_filter": {
-                "mode": "exclude",
+                "mode": "deny",
                 "entities": ["light.protected_room"],
             },
         }
@@ -437,7 +437,7 @@ class TestNativeFunctionYaml:
             "type": "native",
             "name": "execute_service",
             "entity_filter": {
-                "mode": "exclude",
+                "mode": "deny",
                 "entities": ["group.downstairs"],
             },
         }

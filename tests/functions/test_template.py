@@ -81,7 +81,7 @@ class TestTemplateFunctionYaml:
                 "type": "template",
                 "value_template": "{{ entity_id | join(',') }}",
                 "entity_filter": {
-                    "mode": "exclude",
+                    "mode": "deny",
                     "entities": ["sensor.temperature"],
                 },
             }
@@ -99,13 +99,13 @@ class TestTemplateFunctionYaml:
     async def test_entity_filter_allows_get_attributes_target(
         self, hass, function, exposed_entities, llm_context
     ):
-        """An entity selected in include mode can be rendered."""
+        """An entity selected in allow mode can be rendered."""
         function_config = function.validate_schema(
             {
                 "type": "template",
                 "value_template": "{{ entity_id | join(',') }}",
                 "entity_filter": {
-                    "mode": "include",
+                    "mode": "allow",
                     "entities": ["sensor.temperature"],
                 },
             }
@@ -130,11 +130,11 @@ class TestTemplateFunctionYaml:
                 "type": "template",
                 "value_template": "{{ entity_id | join(',') }}",
                 "entity_filter": {
-                    "mode": "exclude",
+                    "mode": "deny",
                     "entities": [
                         {
                             "sensor.temperature": {
-                                "mode": "include",
+                                "mode": "allow",
                                 "conditions": [
                                     {
                                         "condition": "template",
@@ -177,7 +177,7 @@ class TestTemplateFunctionYaml:
                 "type": "template",
                 "value_template": "{{ entity_id | join(',') }}",
                 "entity_filter": {
-                    "mode": "include",
+                    "mode": "allow",
                     "entities": ["sensor.temperature", "sensor.humidity"],
                 },
             }
@@ -209,7 +209,7 @@ class TestTemplateFunctionYaml:
                 "type": "template",
                 "value_template": "{{ entity_id }}",
                 "entity_filter": {
-                    "mode": "exclude",
+                    "mode": "deny",
                     "entities": ["sensor.private_room"],
                 },
             }

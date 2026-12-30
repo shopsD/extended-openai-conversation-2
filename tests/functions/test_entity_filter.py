@@ -29,31 +29,31 @@ def condition_hass(hass):
     return hass
 
 
-async def test_exclude_mode_denies_listed_entities(hass) -> None:
-    """Exclude mode denies only explicitly listed entities."""
+async def test_deny_mode_denies_listed_entities(hass) -> None:
+    """Deny mode denies only explicitly listed entities."""
     entity_filter = EntityFilter.from_config(
-        {"mode": "exclude", "entities": ["lock.front_door"]}
+        {"mode": "deny", "entities": ["lock.front_door"]}
     )
 
     assert await entity_filter.async_is_allowed(hass, "light.living_room")
     assert not await entity_filter.async_is_allowed(hass, "lock.front_door")
 
 
-async def test_include_mode_allows_only_listed_entities(hass) -> None:
-    """Include mode allows only explicitly listed entities."""
+async def test_allow_mode_allows_only_listed_entities(hass) -> None:
+    """Allow mode allows only explicitly listed entities."""
     entity_filter = EntityFilter.from_config(
-        {"mode": "include", "entities": ["light.living_room"]}
+        {"mode": "allow", "entities": ["light.living_room"]}
     )
 
     assert await entity_filter.async_is_allowed(hass, "light.living_room")
     assert not await entity_filter.async_is_allowed(hass, "light.bedroom")
 
 
-async def test_deny_pattern_is_independent_of_include_mode(hass) -> None:
+async def test_deny_pattern_is_independent_of_allow_mode(hass) -> None:
     """The deny regex overrides an exact-list allow."""
     entity_filter = EntityFilter.from_config(
         {
-            "mode": "include",
+            "mode": "allow",
             "entities": ["light.protected_room"],
             "deny_pattern": ".*protected.*",
         }
@@ -67,6 +67,8 @@ async def test_deny_pattern_is_independent_of_include_mode(hass) -> None:
     "config",
     [
         {"mode": "invalid"},
+        {"mode": "include"},
+        {"mode": "exclude"},
         {"deny_pattern": "["},
         {"regex_timeout": 0},
         {"regex_timeout": True},
@@ -78,8 +80,8 @@ def test_invalid_entity_filter_config(config: dict[str, object]) -> None:
         validate_entity_filter_config(config)
 
 
-@pytest.mark.parametrize("global_mode", ["include", "exclude"])
-@pytest.mark.parametrize("entity_mode", [None, "include", "exclude"])
+@pytest.mark.parametrize("global_mode", ["allow", "deny"])
+@pytest.mark.parametrize("entity_mode", [None, "allow", "deny"])
 @pytest.mark.parametrize("flag", ["on", "off"])
 async def test_conditions_use_global_default_or_entity_override(
     condition_hass, global_mode, entity_mode, flag
@@ -97,13 +99,13 @@ async def test_conditions_use_global_default_or_entity_override(
         {"mode": global_mode, "entities": [{"lock.front_door": rule}]}
     )
     matched = flag == "on"
-    expected = matched if (entity_mode or global_mode) == "include" else not matched
+    expected = matched if (entity_mode or global_mode) == "allow" else not matched
     assert (
         await entity_filter.async_is_allowed(condition_hass, "lock.front_door")
         is expected
     )
     assert await entity_filter.async_is_allowed(condition_hass, "light.unlisted") is (
-        global_mode == "exclude"
+        global_mode == "deny"
     )
 
 
@@ -178,7 +180,7 @@ async def test_template_conditions_recheck_live_state_and_multiple_conditions(
         "entities": [
             {
                 "switch.heater": {
-                    "mode": "include",
+                    "mode": "allow",
                     "conditions": [
                         {
                             "condition": "template",
@@ -200,7 +202,7 @@ async def test_template_conditions_recheck_live_state_and_multiple_conditions(
     assert not await entity_filter.async_is_allowed(condition_hass, "switch.heater")
 
 
-@pytest.mark.parametrize("mode", ["include", "exclude"])
+@pytest.mark.parametrize("mode", ["allow", "deny"])
 @pytest.mark.parametrize(
     "condition_config",
     [
@@ -211,7 +213,7 @@ async def test_template_conditions_recheck_live_state_and_multiple_conditions(
 async def test_condition_errors_deny_in_both_modes(
     condition_hass, mode, condition_config, caplog
 ):
-    """An evaluation error never becomes permission through exclude inversion."""
+    """An evaluation error never becomes permission through deny inversion."""
     condition_hass.states.get.return_value = None
     entity_filter = EntityFilter.from_config(
         {
@@ -233,7 +235,7 @@ async def test_regex_deny_precedes_conditional_allow(condition_hass):
             "entities": [
                 {
                     "lock.front_door": {
-                        "mode": "include",
+                        "mode": "allow",
                         "conditions": [
                             {"condition": "template", "value_template": "{{ true }}"}
                         ],
@@ -259,6 +261,8 @@ async def test_regex_deny_precedes_conditional_allow(condition_hass):
         ["lock.front_door", "lock.front_door"],
         [{"lock.front_door": {}, "lock.back_door": {}}],
         [{"lock.front_door": {"mode": "invalid"}}],
+        [{"lock.front_door": {"mode": "include"}}],
+        [{"lock.front_door": {"mode": "exclude"}}],
         [{"lock.front_door": {"conditions": [{"condition": "state"}]}}],
         [{"lock.front_door": None}],
         [123],
@@ -283,7 +287,7 @@ async def test_condition_checker_resources_are_released(condition_hass, fails):
             "entities": [
                 {
                     "switch.heater": {
-                        "mode": "include",
+                        "mode": "allow",
                         "conditions": [
                             {"condition": "template", "value_template": "{{ true }}"}
                         ],
@@ -315,7 +319,7 @@ async def test_legacy_home_assistant_checker_api(condition_hass):
             "entities": [
                 {
                     "switch.heater": {
-                        "mode": "include",
+                        "mode": "allow",
                         "conditions": [
                             {"condition": "template", "value_template": "{{ true }}"}
                         ],
@@ -416,12 +420,12 @@ async def test_prepared_filter_is_detached_and_deeply_read_only(condition_hass):
     source["entities"].clear()
     assert not await policy.async_is_allowed(condition_hass, "lock.front_door")
     with pytest.raises(FrozenInstanceError):
-        policy.mode = "include"
+        policy.mode = "allow"
     with pytest.raises(TypeError):
         policy.entities["lock.front_door"] = None
     rule = policy.entities["lock.front_door"]
     with pytest.raises(FrozenInstanceError):
-        rule.mode = "include"
+        rule.mode = "allow"
     with pytest.raises(TypeError):
         rule.conditions[0]["value_template"] = "{{ false }}"
     assert EntityFilter.from_config(policy) is policy
@@ -455,7 +459,7 @@ async def test_ha_compound_false_can_suppress_missing_state_error(
 
 
 @pytest.mark.parametrize("state", ["unknown", "unavailable", "off", "on"])
-@pytest.mark.parametrize("mode", ["include", "exclude"])
+@pytest.mark.parametrize("mode", ["allow", "deny"])
 async def test_ha_state_mismatch_is_not_an_evaluation_error(
     condition_hass, state, mode
 ):
@@ -480,5 +484,5 @@ async def test_ha_state_mismatch_is_not_an_evaluation_error(
         }
     )
     assert await entity_filter.async_is_allowed(condition_hass, "lock.front_door") is (
-        (state == "on") if mode == "include" else (state != "on")
+        (state == "on") if mode == "allow" else (state != "on")
     )

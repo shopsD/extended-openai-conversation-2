@@ -318,7 +318,7 @@ Below is a default configuration of functions.
     type: native
     name: execute_service
     entity_filter:
-      mode: exclude
+      mode: deny
       entities: []
       deny_pattern: ""
       regex_timeout: 0.1
@@ -326,14 +326,14 @@ Below is a default configuration of functions.
 
 `entity_filter` is optional internal configuration for `execute_service`,
 `execute_service_single` and the default `get_attributes` template. The global
-`mode` defaults to `exclude`: unlisted entities are allowed and listed entities
-are denied. Global `include` mode denies unlisted entities and allows listed
+`mode` defaults to `deny`: unlisted entities are allowed and listed entities
+are denied. Global `allow` mode denies unlisted entities and allows listed
 entities. Each entity can override the global mode and supply Home Assistant
 conditions:
 
 ```yaml
 entity_filter:
-  mode: exclude
+  mode: deny
   entities:
     - switch.always_blocked
     - lock.front_door:
@@ -342,15 +342,23 @@ entity_filter:
             entity_id: input_boolean.block_agent_unlocking
             state: "on"
     - switch.heater:
-        mode: include
+        mode: allow
         conditions:
           - condition: template
             value_template: >-
               {{ is_state('binary_sensor.someone_home', 'on') }}
+    - switch.garage_door:
+        mode: deny
+        conditions:
+          - condition: not
+            conditions:
+            - condition: state
+              entity_id: input_boolean.alarm_is_active
+              state: "off"
 ```
 
-Plain entries inherit the global mode. For a mapped entity, `exclude` denies
-access when its conditions are true and allows access when they are false while `include` allows access only when its conditions are true. Entities without a condition always have the current mode applied. Multiple conditions must all pass, and HA's nested `and`, `or`,
+Plain entries inherit the global mode. For a mapped entity, `deny` denies
+access when its conditions are true and allows access when they are false while `allow` allows access only when its conditions are true. Entities without a condition always have the current mode applied. Multiple conditions must all pass, and HA's nested `and`, `or`,
 `not`, state and template conditions are supported. Templates can reference
 `entity_id`, which is the entity being checked. Conditions are evaluated against live
 state on each access, including both scheduling and execution of delayed service
