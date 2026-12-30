@@ -954,14 +954,12 @@ async def test_transform_stream_normalizes_ids_and_preserves_metadata(
     ids = [call.id for call in calls]
     assert len(set(ids)) == 2
     reserved = {"reserved_call", "reserved_result", ""}
-    originals = {}
     for provider_id, normalized_id in zip(provider_ids, ids, strict=True):
         if provider_id and provider_id not in reserved:
             assert normalized_id == provider_id
         else:
             assert normalized_id not in reserved
             assert len(normalized_id) == 26  # HA-generated ULID
-            originals[normalized_id] = provider_id or ""
         reserved.add(normalized_id)
     native_deltas = [delta["native"] for delta in deltas if "native" in delta]
     assert len(native_deltas) == 1
@@ -969,7 +967,6 @@ async def test_transform_stream_normalizes_ids_and_preserves_metadata(
     assert native["tool_call_extra_content_by_id"] == dict(
         zip(ids, signatures, strict=True)
     )
-    assert native.get("tool_call_original_ids_by_id", {}) == originals
     content = conversation.AssistantContent(
         agent_id="agent", tool_calls=calls, native=native
     )

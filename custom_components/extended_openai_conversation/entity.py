@@ -143,7 +143,6 @@ _LOGGER = logging.getLogger(__name__)
 MAX_TOOL_ITERATIONS = 20
 
 _NATIVE_TOOL_CALL_EXTRA_CONTENT_KEY = "tool_call_extra_content_by_id"
-_NATIVE_TOOL_CALL_ORIGINAL_IDS_KEY = "tool_call_original_ids_by_id"
 _TOOL_ARGUMENT_PARSE_ERROR_KEY = "__eoaic_tool_argument_parse_error"
 _MAX_MODEL_ERROR_DETAIL_LENGTH = 1000
 
@@ -1562,7 +1561,6 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
         # raise RuntimeError on loosely compatible servers that emit that
         # finish reason more than once.
         tool_call_extra_content_by_id: dict[str, dict[str, Any]] = {}
-        original_ids_by_id: dict[str, str] = {}
         first_chunk = True
 
         async for chunk in result:
@@ -1687,7 +1685,6 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
                                 and tool_input.id not in provider_ids
                             ):
                                 break
-                        original_ids_by_id[tool_input.id] = provider_id
                     used_tool_call_ids.add(tool_input.id)
                     extra_content = tool_call.get("extra_content")
                     if extra_content is not None:
@@ -1704,13 +1701,12 @@ class ExtendedOpenAIBaseLLMEntity(ContextRecallMixin, ContextManagementMixin, En
             if choice.finish_reason == "stop":
                 break
 
-        native: dict[str, Any] = {}
         if tool_call_extra_content_by_id:
-            native[_NATIVE_TOOL_CALL_EXTRA_CONTENT_KEY] = tool_call_extra_content_by_id
-        if original_ids_by_id:
-            native[_NATIVE_TOOL_CALL_ORIGINAL_IDS_KEY] = original_ids_by_id
-        if native:
-            yield {"native": native}
+            yield {
+                "native": {
+                    _NATIVE_TOOL_CALL_EXTRA_CONTENT_KEY: tool_call_extra_content_by_id
+                }
+            }
 
     async def _execute_function_tool(
         self,
