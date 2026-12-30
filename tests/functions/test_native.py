@@ -299,7 +299,7 @@ class TestNativeFunctionYaml:
 
         hass.services.async_call.assert_not_called()
 
-    def test_delayed_service_preflight_applies_entity_filter(
+    async def test_delayed_service_preflight_applies_entity_filter(
         self, hass, function, exposed_entities
     ):
         """A denied delayed call is rejected before it is scheduled."""
@@ -323,11 +323,60 @@ class TestNativeFunctionYaml:
         }
 
         with pytest.raises(EntityAccessDenied):
-            function.validate_execution(
+            await function.validate_execution(
                 hass, function_config, arguments, exposed_entities
             )
 
         hass.services.async_call.assert_not_called()
+
+    @pytest.mark.parametrize("name", ["execute_service", "execute_service_single"])
+    async def test_delayed_service_rechecks_conditions_at_execution(
+        self, hass, function, exposed_entities, llm_context, name
+    ):
+        """Permission to schedule a call does not authorize it after state changes."""
+        from homeassistant.core import State
+
+        function_config = function.validate_schema(
+            {
+                "type": "native",
+                "name": name,
+                "entity_filter": {
+                    "entities": [
+                        {
+                            "light.living_room": {
+                                "conditions": [
+                                    {
+                                        "condition": "template",
+                                        "value_template": "{{ is_state('input_boolean.block', 'on') }}",
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            }
+        )
+        arguments = {
+            "list": [
+                {
+                    "domain": "light",
+                    "service": "turn_on",
+                    "service_data": {"entity_id": ["light.living_room"]},
+                }
+            ]
+        }
+        if name == "execute_service_single":
+            arguments = arguments["list"][0]
+        hass.states.get.return_value = State("input_boolean.block", "off")
+        await function.validate_execution(
+            hass, function_config, arguments, exposed_entities
+        )
+        hass.states.get.return_value = State("input_boolean.block", "on")
+        with pytest.raises(EntityAccessDenied):
+            await function.execute(
+                hass, function_config, arguments, llm_context, exposed_entities
+            )
+        hass.services.async_call.assert_not_awaited()
 
     async def test_execute_service_filter_resolves_area_targets(
         self, hass, function, exposed_entities, llm_context

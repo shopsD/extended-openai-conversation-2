@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+import logging
 from typing import Any
 
 import probatio as vol
 import regex
 
-from homeassistant.helpers import config_validation as cv
+from homeassistant.const import CONF_CONDITIONS
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import condition, config_validation as cv
 
 from ..const import (
     CONF_ENTITY_FILTER_DENY_PATTERN,
@@ -21,6 +24,8 @@ from ..const import (
     ENTITY_FILTER_MODE_INCLUDE,
 )
 from ..exceptions import EntityAccessDenied
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _positive_float(value: Any) -> float:
@@ -42,14 +47,50 @@ def _regex_pattern(value: Any) -> str:
     return value
 
 
+_FILTER_MODE = vol.In((ENTITY_FILTER_MODE_EXCLUDE, ENTITY_FILTER_MODE_INCLUDE))
+
+
+def _conditions(value: Any) -> list[Any]:
+    """Validate YAML but bind templates only when evaluating live conditions."""
+    cv.CONDITIONS_SCHEMA(value)
+    return list(cv.ensure_list(value))
+
+
+_ENTITY_RULE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(CONF_ENTITY_FILTER_MODE): _FILTER_MODE,
+        vol.Optional(CONF_CONDITIONS, default=[]): _conditions,
+    }
+)
+
+
+def _entity_rules(value: Any) -> list[dict[str, Any]]:
+    """Normalize plain IDs and single-entity mappings without ambiguous duplicates."""
+    entries = []
+    seen = set()
+    for entry in cv.ensure_list(value):
+        if isinstance(entry, str):
+            entity_id, rule = cv.entity_id(entry), _ENTITY_RULE_SCHEMA({})
+        elif isinstance(entry, dict) and len(entry) == 1:
+            raw_entity_id, options = next(iter(entry.items()))
+            entity_id, rule = cv.entity_id(raw_entity_id), _ENTITY_RULE_SCHEMA(options)
+        else:
+            raise vol.Invalid(
+                "each entity rule must be an entity ID or a single-entity mapping"
+            )
+        if entity_id in seen:
+            raise vol.Invalid(f"duplicate entity rule: {entity_id}")
+        seen.add(entity_id)
+        entries.append({entity_id: rule})
+    return entries
+
+
 ENTITY_FILTER_SCHEMA = vol.Schema(
     {
         vol.Optional(
             CONF_ENTITY_FILTER_MODE, default=ENTITY_FILTER_MODE_EXCLUDE
-        ): vol.In((ENTITY_FILTER_MODE_EXCLUDE, ENTITY_FILTER_MODE_INCLUDE)),
-        vol.Optional(CONF_ENTITY_FILTER_ENTITIES, default=[]): vol.All(
-            cv.ensure_list, [cv.entity_id]
-        ),
+        ): _FILTER_MODE,
+        vol.Optional(CONF_ENTITY_FILTER_ENTITIES, default=[]): _entity_rules,
         vol.Optional(CONF_ENTITY_FILTER_DENY_PATTERN, default=""): _regex_pattern,
         vol.Optional(
             CONF_ENTITY_FILTER_REGEX_TIMEOUT,
@@ -68,10 +109,10 @@ def validate_entity_filter_config(value: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True, slots=True)
 class EntityFilter:
-    """Apply exact-list and regular-expression entity access rules."""
+    """Apply conditional entity rules and an independent regular-expression deny."""
 
     mode: str
-    entities: frozenset[str]
+    entities: dict[str, dict[str, Any]]
     deny_pattern: str
     regex_timeout: float
 
@@ -81,13 +122,17 @@ class EntityFilter:
         validated = validate_entity_filter_config(config)
         return cls(
             mode=validated[CONF_ENTITY_FILTER_MODE],
-            entities=frozenset(validated[CONF_ENTITY_FILTER_ENTITIES]),
+            entities={
+                entity_id: rule
+                for entry in validated[CONF_ENTITY_FILTER_ENTITIES]
+                for entity_id, rule in entry.items()
+            },
             deny_pattern=validated[CONF_ENTITY_FILTER_DENY_PATTERN],
             regex_timeout=validated[CONF_ENTITY_FILTER_REGEX_TIMEOUT],
         )
 
-    def is_allowed(self, entity_id: str) -> bool:
-        """Return whether an entity is allowed by the policy."""
+    async def async_is_allowed(self, hass: HomeAssistant, entity_id: str) -> bool:
+        """Evaluate a matching entity's conditions against live Home Assistant state."""
         if self.deny_pattern:
             try:
                 if regex.fullmatch(
@@ -97,14 +142,53 @@ class EntityFilter:
             except TimeoutError:
                 return False
 
-        if self.mode == ENTITY_FILTER_MODE_INCLUDE:
-            return entity_id in self.entities
-        return entity_id not in self.entities
+        if (rule := self.entities.get(entity_id)) is None:
+            return self.mode == ENTITY_FILTER_MODE_EXCLUDE
 
-    def validate(self, entity_ids: Collection[str]) -> None:
+        matches = True
+        if rule[CONF_CONDITIONS]:
+            try:
+                config = await condition.async_validate_condition_config(
+                    hass,
+                    cv.CONDITION_SCHEMA(
+                        {
+                            "condition": "and",
+                            CONF_CONDITIONS: rule[CONF_CONDITIONS],
+                        }
+                    ),
+                )
+                checker = await condition.async_from_config(hass, config)
+                try:
+                    # HA exposes either a checker object or a legacy callable.
+                    if callable(checker):
+                        matches = checker(hass, {"entity_id": entity_id}) is True
+                    else:
+                        matches = (
+                            checker.async_check(variables={"entity_id": entity_id})
+                            is True
+                        )
+                finally:
+                    if unload := getattr(checker, "async_unload", None):
+                        unload()
+            except Exception:
+                _LOGGER.exception(
+                    "Unable to evaluate entity filter conditions for %s; denying access",
+                    entity_id,
+                )
+                return False
+        mode = rule.get(CONF_ENTITY_FILTER_MODE, self.mode)
+        return matches if mode == ENTITY_FILTER_MODE_INCLUDE else not matches
+
+    async def async_validate(
+        self, hass: HomeAssistant, entity_ids: Collection[str]
+    ) -> None:
         """Raise when any entity is denied by the policy."""
         denied = sorted(
-            entity_id for entity_id in entity_ids if not self.is_allowed(entity_id)
+            [
+                entity_id
+                for entity_id in set(entity_ids)
+                if not await self.async_is_allowed(hass, entity_id)
+            ]
         )
         if denied:
             raise EntityAccessDenied(denied)

@@ -52,8 +52,8 @@ class TemplateFunction(Function):
             else:
                 raise ValueError("entity_id must be a string or a list of strings")
 
-            EntityFilter.from_config(entity_filter_config).validate(
-                normalized_entity_ids
+            await EntityFilter.from_config(entity_filter_config).async_validate(
+                hass, normalized_entity_ids
             )
             render_arguments = {
                 **arguments,
