@@ -1,5 +1,6 @@
 """Result-scoped media survives duplicate provider IDs and history rebuilds."""
 
+import asyncio
 import base64
 from copy import deepcopy
 import json
@@ -8,6 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from custom_components.extended_openai_conversation.context_management.compaction import (
+    _intra_turn_reduction,
+)
 from custom_components.extended_openai_conversation.entity import (
     ExtendedOpenAIBaseLLMEntity,
     MCPAgentContext,
@@ -15,10 +19,10 @@ from custom_components.extended_openai_conversation.entity import (
     _extract_mcp_media_content,
     _make_tool_result_content,
     _RequestTokenUsage,
-    _ToolResultMedia,
 )
 from custom_components.extended_openai_conversation.runtime import OpenAIServiceRuntime
 from homeassistant.components import conversation
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
 
@@ -45,39 +49,41 @@ def _native_parts(messages):
     ]
 
 
-def test_result_media_tracks_objects_through_moves_replacement_and_removal():
-    """Moving or replacing retained results cannot move media to their neighbours."""
-    registry = _ToolResultMedia()
+def test_result_media_survives_moves_replacement_and_removal():
+    """Stable IDs bind media after history moves or replaces a result object."""
+    media_by_id = {}
     results = []
     parts = []
     for label, kind in (("first", "image"), ("second", "audio"), ("third", "text")):
         data, media = _extract_mcp_media_content(_mcp_result(label, kind))
-        result = _make_tool_result_content("agent", "", "mcp", {"result": data})
+        result = _make_tool_result_content("agent", label, "mcp", {"result": data})
         results.append(result)
         parts.append(media)
-        registry.add(result, media)
+        if media:
+            media_by_id[result.tool_call_id] = media
 
     # Compaction can move a retained object to a position previously occupied by
     # another result, or remove its neighbour entirely.
     contents = [results[2], results[1]]
-    registry.retain(contents)
-    assert registry.get(results[0]) == []
     assert (
-        _native_parts(_convert_content_to_param(contents, tool_media_parts=registry))
+        _native_parts(_convert_content_to_param(contents, tool_media_parts=media_by_id))
         == parts[1]
     )
 
-    replacement = _make_tool_result_content("agent", "", "mcp", {"result": "page"})
-    registry.replace(results[1], replacement)
-    assert registry.get(results[1]) == []
+    replacement = _make_tool_result_content(
+        "agent", "second", "mcp", {"result": "page"}
+    )
     contents[1] = replacement
-    registry.retain(contents)
     assert (
-        _native_parts(_convert_content_to_param(contents, tool_media_parts=registry))
+        _native_parts(_convert_content_to_param(contents, tool_media_parts=media_by_id))
         == parts[1]
     )
-    registry.retain([results[2]])
-    assert registry.get(replacement) == []
+    assert (
+        _native_parts(
+            _convert_content_to_param([results[2]], tool_media_parts=media_by_id)
+        )
+        == []
+    )
 
 
 async def test_intra_turn_compaction_keeps_only_retained_result_media():
@@ -94,22 +100,24 @@ async def test_intra_turn_compaction_keeps_only_retained_result_media():
         conversation.SystemContent(content="Help the user."),
         conversation.UserContent(content="Capture both sources."),
     ]
-    registry = _ToolResultMedia()
+    media_by_id = {}
     results = []
     for label, kind in (("first", "image"), ("second", "audio")):
         chat_log.content.append(
             conversation.AssistantContent(
                 agent_id=entity.entity_id,
                 tool_calls=[
-                    llm.ToolInput(id="", tool_name="mcp", tool_args={}, external=True)
+                    llm.ToolInput(
+                        id=label, tool_name="mcp", tool_args={}, external=True
+                    )
                 ],
             )
         )
         data, media = _extract_mcp_media_content(_mcp_result(label, kind))
         result = _make_tool_result_content(
-            entity.entity_id, "", "mcp", {"result": data}
+            entity.entity_id, label, "mcp", {"result": data}
         )
-        registry.add(result, media)
+        media_by_id[result.tool_call_id] = media
         results.append(result)
         chat_log.content.append(result)
 
@@ -118,14 +126,45 @@ async def test_intra_turn_compaction_keeps_only_retained_result_media():
     )
     assert any(content is results[1] for content in chat_log.content)
     assert not any(content is results[0] for content in chat_log.content)
-    registry.retain(chat_log.content)
-    assert registry.get(results[0]) == []
-    assert _native_parts(
-        _convert_content_to_param(chat_log.content, tool_media_parts=registry)
-    ) == registry.get(results[1])
+    assert (
+        _native_parts(
+            _convert_content_to_param(chat_log.content, tool_media_parts=media_by_id)
+        )
+        == media_by_id[results[1].tool_call_id]
+    )
 
 
-def _provider_stream(calls, call_id):
+@pytest.mark.parametrize("results_returned", [1, 2])
+def test_legacy_duplicate_ids_do_not_make_incomplete_exchange_compactable(
+    results_returned,
+):
+    """Legacy history needs one result per invocation, not just matching ID sets."""
+    contents = [
+        conversation.UserContent(content="Capture sources."),
+        conversation.AssistantContent(
+            agent_id="agent",
+            tool_calls=[
+                llm.ToolInput(id="legacy", tool_name="mcp", tool_args={}, external=True)
+                for _ in range(2)
+            ],
+        ),
+        *[
+            _make_tool_result_content("agent", "legacy", "mcp", {})
+            for _ in range(results_returned)
+        ],
+        conversation.AssistantContent(
+            agent_id="agent",
+            tool_calls=[
+                llm.ToolInput(id="latest", tool_name="mcp", tool_args={}, external=True)
+            ],
+        ),
+        _make_tool_result_content("agent", "latest", "mcp", {}),
+    ]
+    reduction = _intra_turn_reduction(contents)
+    assert (reduction is not None) == (results_returned == 2)
+
+
+def _provider_stream(calls, call_id, *, arguments=None):
     """Build a provider stream; None deliberately models an omitted call ID."""
 
     async def chunks():
@@ -140,8 +179,12 @@ def _provider_stream(calls, call_id):
                                 index=index,
                                 id=call_id,
                                 function=SimpleNamespace(
-                                    name="mcp", arguments=json.dumps({"sample": sample})
+                                    name="mcp",
+                                    arguments=json.dumps(
+                                        {"sample": sample, **(arguments or {})}
+                                    ),
                                 ),
+                                extra_content={"source": sample},
                             )
                             for index, sample in enumerate(calls)
                         ],
@@ -152,6 +195,23 @@ def _provider_stream(calls, call_id):
         )
 
     return chunks()
+
+
+def _media_chat(hass, options):
+    """Use HA's real chat log with only endpoint/function responses mocked."""
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    entity.hass = hass
+    entity.entity_id = "conversation.test"
+    entity.entry = MagicMock(entry_id="entry", data={})
+    entity.entry.runtime_data = OpenAIServiceRuntime(MagicMock())
+    entity.subentry = MagicMock(subentry_id="agent", data=options)
+    entity._unsupported_params = {}
+    entity._async_recall_embedding_memories = AsyncMock(return_value=([], []))
+    entity._truncate_message_history = AsyncMock(return_value=False)
+    hass.async_create_task.side_effect = lambda target, **kwargs: (
+        asyncio.get_running_loop().create_task(target)
+    )
+    return entity, conversation.ChatLog(hass, "conversation")
 
 
 @pytest.mark.parametrize("call_id", ["repeated", None])
@@ -166,14 +226,9 @@ async def test_chat_loop_media_is_bound_to_each_result(
     hass, call_id, same_batch, kinds, shorten_ids, paginate
 ):
     """Real extraction and streaming keep media isolated across calls and rebuilds."""
-    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
-    entity.hass = hass
-    entity.entity_id = "conversation.test"
-    entity.entry = MagicMock(entry_id="entry", data={})
-    entity.entry.runtime_data = OpenAIServiceRuntime(MagicMock())
-    entity.subentry = MagicMock(
-        subentry_id="agent",
-        data={
+    entity, chat_log = _media_chat(
+        hass,
+        {
             "shorten_tool_call_id": shorten_ids,
             "tool_result_pagination": paginate,
             "tool_result_page_tokens": 1000,
@@ -181,35 +236,15 @@ async def test_chat_loop_media_is_bound_to_each_result(
             "max_tokens": 500,
         },
     )
-    entity._unsupported_params = {}
-    entity._async_recall_embedding_memories = AsyncMock(return_value=([], []))
-    entity._truncate_message_history = AsyncMock(return_value=False)
     # Old text-only history must never acquire media from a new matching ID.
-    chat_log = MagicMock(conversation_id="conversation", unresponded_tool_results=True)
-    chat_log.content = [
+    chat_log.content[:] = [
         conversation.SystemContent(content="Help the user."),
         _make_tool_result_content(
             "agent", call_id or "", "mcp", {"result": "old text"}
         ),
         conversation.UserContent(content="Capture both sources."),
     ]
-    chat_log.async_add_assistant_content_without_tools.side_effect = (
-        chat_log.content.append
-    )
-
-    async def add_stream(agent_id, stream):
-        async for delta in stream:
-            if calls := delta.get("tool_calls"):
-                content = conversation.AssistantContent(
-                    agent_id=agent_id, tool_calls=calls
-                )
-                chat_log.content.append(content)
-                yield content
-            elif delta.get("content"):
-                chat_log.unresponded_tool_results = False
-
-    chat_log.async_add_delta_content_stream = add_stream
-    batches = [[0, 1], []] if same_batch else [[0], [1], []]
+    batches = []
     requests = []
 
     async def complete(*args, **kwargs):
@@ -243,17 +278,177 @@ async def test_chat_loop_media_is_bound_to_each_result(
             return_value=function,
         ),
     ):
-        await entity._async_handle_chat_log(
-            chat_log, [tool], [], mcp_context=MCPAgentContext()
-        )
+        for turn in range(2):
+            if turn:
+                chat_log.async_add_user_content(
+                    conversation.UserContent(content="Capture again.")
+                )
+            batches[:] = [[0, 1], []] if same_batch else [[0], [1], []]
+            requests.clear()
+            returned.clear()
+            await entity._async_handle_chat_log(
+                chat_log, [tool], [], mcp_context=MCPAgentContext()
+            )
 
-    expected = [
-        part for result in returned for part in _extract_mcp_media_content(result)[1]
+            expected = [
+                part
+                for result in returned
+                for part in _extract_mcp_media_content(result)[1]
+            ]
+            assert len(requests) == (2 if same_batch else 3)
+            assert _native_parts(requests[0]) == []
+            if not same_batch:
+                assert (
+                    _native_parts(requests[1])
+                    == _extract_mcp_media_content(returned[0])[1]
+                )
+            assert _native_parts(requests[-1]) == expected
+            calls = [
+                call
+                for content in chat_log.content
+                if isinstance(content, conversation.AssistantContent)
+                for call in content.tool_calls or []
+            ]
+            assert len({call.id for call in calls}) == len(calls)
+            assert all(call.id and call.id != (call_id or "") for call in calls)
+            results = [
+                content
+                for content in chat_log.content
+                if isinstance(content, conversation.ToolResultContent)
+            ]
+            assert [call.id for call in calls] == [
+                content.tool_call_id for content in results[1:]
+            ]
+            for content in chat_log.content:
+                if (
+                    isinstance(content, conversation.AssistantContent)
+                    and content.tool_calls
+                ):
+                    assert content.native["tool_call_extra_content_by_id"] == {
+                        call.id: {"source": call.tool_args["sample"]}
+                        for call in content.tool_calls
+                    }
+            # New media never reaches the old orphan result or earlier turns.
+            assert _native_parts(_convert_content_to_param(chat_log.content)) == []
+
+
+@pytest.mark.parametrize("compaction", ["normal", "intra", "failed"])
+async def test_media_is_pruned_only_after_successful_compaction(hass, compaction):
+    """Drop removed media, retain current media, and never release reserved IDs."""
+    entity, chat_log = _media_chat(
+        hass,
+        {
+            "context_truncate_strategy": ["compact"],
+            "context_threshold": 3000,
+            "max_tokens": 100,
+            "tool_result_pagination": False,
+        },
+    )
+    entity._compaction_max_tokens = MagicMock(return_value=500)
+    entity._summarize_compaction_groups = AsyncMock(
+        return_value=("Summary", "Earlier captures")
+    )
+    chat_log.content[:] = [
+        conversation.SystemContent(content="Help the user."),
+        conversation.UserContent(content="Capture the sources."),
     ]
-    assert len(requests) == (2 if same_batch else 3)
-    assert _native_parts(requests[0]) == []
-    if not same_batch:
-        assert _native_parts(requests[1]) == _extract_mcp_media_content(returned[0])[1]
-    assert _native_parts(requests[-1]) == expected
-    # A new turn has no media registry from this invocation.
-    assert _native_parts(_convert_content_to_param(chat_log.content)) == []
+
+    async def reduce_old_history(*args, **kwargs):
+        # Simulate a successful normal reduction; the intra case below uses the
+        # real intra-turn reduction with the same retained results.
+        latest_call_index = next(
+            index
+            for index, content in enumerate(chat_log.content)
+            if isinstance(content, conversation.AssistantContent)
+            and content.tool_calls
+            and content.tool_calls[0].tool_args["sample"] == 5
+        )
+        chat_log.content[2:latest_call_index] = [
+            conversation.AssistantContent(
+                agent_id=entity.entity_id, content="Earlier captures"
+            )
+        ]
+        return True
+
+    if compaction == "normal":
+        entity._truncate_message_history = AsyncMock(side_effect=reduce_old_history)
+    elif compaction == "failed":
+        entity._reduce_intra_turn_history = AsyncMock(return_value=False)
+
+    async def execute(hass, config, arguments, *args):
+        sample = arguments["sample"]
+        result = _mcp_result(
+            str(sample), "image" if sample < 5 else "audio" if sample == 5 else "text"
+        )
+        if sample < 5:
+            result["content"][0]["text"] += "padding " * 100
+        return result
+
+    batches = [
+        ([0, 1, 2, 3, 4], {}),
+        ([5], {"note": "argument" * 1000}),
+        ([6], {}),
+        ([], {}),
+    ]
+    requests = []
+
+    async def complete(*args, **kwargs):
+        requests.append(deepcopy(kwargs["messages"]))
+        calls, arguments = batches.pop(0)
+        return _provider_stream(calls, "reused", arguments=arguments)
+
+    observed_bindings = []
+
+    def convert(*args, **kwargs):
+        observed_bindings.append(set(args[3]))
+        return _convert_content_to_param(*args, **kwargs)
+
+    tool = {
+        "spec": {"name": "mcp", "parameters": {"type": "object"}},
+        "function": {"type": "mcp"},
+    }
+    with (
+        patch(
+            "custom_components.extended_openai_conversation.entity.async_create_chat_completion",
+            side_effect=complete,
+        ),
+        patch(
+            "custom_components.extended_openai_conversation.entity.get_function",
+            return_value=MagicMock(execute=AsyncMock(side_effect=execute)),
+        ),
+        patch(
+            "custom_components.extended_openai_conversation.entity._convert_content_to_param",
+            side_effect=convert,
+        ),
+    ):
+        if compaction == "failed":
+            with pytest.raises(
+                HomeAssistantError, match="exceed the configured context threshold"
+            ):
+                await entity._async_handle_chat_log(
+                    chat_log, [tool], [], mcp_context=MCPAgentContext()
+                )
+        else:
+            await entity._async_handle_chat_log(
+                chat_log, [tool], [], mcp_context=MCPAgentContext()
+            )
+
+    assert observed_bindings[0] == set()
+    assert len(observed_bindings[1]) == 5
+    assert len(observed_bindings[2]) == 6
+    if compaction == "failed":
+        assert len(observed_bindings) == 3  # No pruning or rebuild on failure.
+        return
+    calls = [
+        call
+        for content in chat_log.content
+        if isinstance(content, conversation.AssistantContent)
+        for call in content.tool_calls or []
+    ]
+    retained_id = next(call.id for call in calls if call.tool_args["sample"] == 5)
+    assert all(keys == {retained_id} for keys in observed_bindings[3:])
+    assert all(call.id != "reused" for call in calls)  # Still reserved after removal.
+    assert (
+        _native_parts(requests[-1])
+        == _extract_mcp_media_content(_mcp_result("5", "audio"))[1]
+    )

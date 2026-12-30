@@ -204,12 +204,12 @@ def test_tool_browser_visibility_is_per_agent(enabled):
 
 
 @pytest.mark.parametrize("explicit_placement", [False, True])
-@pytest.mark.parametrize("shorten_tool_ids", [False, True])
+@pytest.mark.parametrize("shorten_tool_ids", [False, True, "collision"])
 @pytest.mark.parametrize(
     "previous_result", [None, "small result", "old report " * 20000]
 )
 async def test_oversized_latest_result_is_paginated_before_model_request(
-    hass, explicit_placement, shorten_tool_ids, previous_result
+    hass, monkeypatch, explicit_placement, shorten_tool_ids, previous_result
 ):
     """Pages fit and duplicate IDs never overwrite another history result."""
     entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
@@ -218,13 +218,18 @@ async def test_oversized_latest_result_is_paginated_before_model_request(
     entity.entry = MagicMock(entry_id="entry", data={})
     entity.entry.runtime_data = OpenAIServiceRuntime(MagicMock())
     options = {
-        "shorten_tool_call_id": shorten_tool_ids,
+        "shorten_tool_call_id": bool(shorten_tool_ids),
         CONF_CONTEXT_THRESHOLD: 4000,
         CONF_MAX_TOKENS: 500,
         CONF_TOOL_RESULT_PAGE_TOKENS: 1000,
     }
     if explicit_placement:
         options["mcp_default_prompt_placement"] = "combined_system"
+    if shorten_tool_ids == "collision":
+        monkeypatch.setattr(
+            "custom_components.extended_openai_conversation.entity._shorten_tool_call_id",
+            lambda _: "collision",
+        )
     entity.subentry = MagicMock(subentry_id="agent", data=options)
     entity._unsupported_params = {}
     entity._async_recall_embedding_memories = AsyncMock(return_value=([], []))
@@ -242,7 +247,10 @@ async def test_oversized_latest_result_is_paginated_before_model_request(
         chat_log.content[1:1] = [
             conversation.UserContent(content="Read the earlier report."),
             _make_tool_result_content(
-                "conversation.test", "call", "report", {"result": previous_result}
+                "conversation.test",
+                "other" if shorten_tool_ids == "collision" else "call",
+                "report",
+                {"result": previous_result},
             ),
         ]
 
