@@ -1,5 +1,6 @@
 """Tests for function entity access filtering."""
 
+from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -7,9 +8,15 @@ import probatio as vol
 import pytest
 
 from custom_components.extended_openai_conversation.exceptions import EntityAccessDenied
+from custom_components.extended_openai_conversation.functions.composite import (
+    CompositeFunction,
+)
 from custom_components.extended_openai_conversation.functions.entity_filter import (
     EntityFilter,
     validate_entity_filter_config,
+)
+from custom_components.extended_openai_conversation.functions.native import (
+    NativeFunction,
 )
 from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
@@ -269,7 +276,6 @@ async def test_condition_checker_resources_are_released(condition_hass, fails):
     checker = SimpleNamespace(
         async_check=MagicMock(return_value=True), async_unload=MagicMock()
     )
-    checker.async_check.return_value = True
     if fails:
         checker.async_check.side_effect = RuntimeError("condition failure")
     entity_filter = EntityFilter.from_config(
@@ -323,3 +329,156 @@ async def test_legacy_home_assistant_checker_api(condition_hass):
         new=AsyncMock(return_value=checker),
     ):
         assert await entity_filter.async_is_allowed(condition_hass, "switch.heater")
+
+
+async def test_prepared_filter_reused_in_service_batch(condition_hass):
+    """Static validation runs once, not for each target or batch item."""
+    function = NativeFunction()
+    with patch(
+        "custom_components.extended_openai_conversation.functions.entity_filter.validate_entity_filter_config",
+        wraps=validate_entity_filter_config,
+    ) as validate:
+        config = function.validate_schema(
+            {
+                "type": "native",
+                "name": "execute_service",
+                "entity_filter": {"entities": ["lock.front_door"]},
+            }
+        )
+        prepared = config["entity_filter"]
+        assert function.validate_schema(config)["entity_filter"] is prepared
+        await function.execute_service(
+            condition_hass,
+            config,
+            {
+                "list": [
+                    {"domain": "light", "service": "turn_on", "entity_id": "light.room"}
+                ]
+                * 2
+            },
+            None,
+            [{"entity_id": "light.room"}],
+        )
+    assert validate.call_count == 1
+    assert condition_hass.services.async_call.await_count == 2
+
+
+def test_composite_prepared_filter_revalidation(hass):
+    """Composite schemas reuse prepared policies, not serializable runtime configs."""
+    function = CompositeFunction()
+    config = function.validate_schema(
+        {
+            "type": "composite",
+            "sequence": [
+                {
+                    "type": "native",
+                    "name": "execute_service",
+                    "entity_filter": {
+                        "entities": [
+                            {
+                                "lock.front_door": {
+                                    "conditions": [
+                                        {
+                                            "condition": "template",
+                                            "value_template": "{{ true }}",
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                }
+            ],
+        }
+    )
+    prepared = config["sequence"][0]["entity_filter"]
+    assert isinstance(prepared, EntityFilter)
+    assert function.validate_schema(config)["sequence"][0]["entity_filter"] is prepared
+
+
+async def test_prepared_filter_is_detached_and_deeply_read_only(condition_hass):
+    """Caller or evaluator mutations cannot change the prepared access policy."""
+    source = {
+        "entities": [
+            {
+                "lock.front_door": {
+                    "conditions": [
+                        {"condition": "template", "value_template": "{{ true }}"}
+                    ]
+                }
+            }
+        ]
+    }
+    policy = EntityFilter.from_config(source)
+    source["entities"][0]["lock.front_door"]["conditions"][0]["value_template"] = (
+        "{{ false }}"
+    )
+    source["entities"].clear()
+    assert not await policy.async_is_allowed(condition_hass, "lock.front_door")
+    with pytest.raises(FrozenInstanceError):
+        policy.mode = "include"
+    with pytest.raises(TypeError):
+        policy.entities["lock.front_door"] = None
+    rule = policy.entities["lock.front_door"]
+    with pytest.raises(FrozenInstanceError):
+        rule.mode = "include"
+    with pytest.raises(TypeError):
+        rule.conditions[0]["value_template"] = "{{ false }}"
+    assert EntityFilter.from_config(policy) is policy
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+async def test_ha_compound_false_can_suppress_missing_state_error(
+    condition_hass, reverse, nested
+):
+    """Document HA's false short circuit, not a universal fail-closed promise."""
+    condition_hass.states.get.return_value = None
+    conditions = [
+        {"condition": "state", "entity_id": "input_boolean.missing", "state": "on"},
+        {"condition": "template", "value_template": "{{ false }}"},
+    ]
+    if reverse:
+        conditions.reverse()
+    if nested:
+        conditions = [{"condition": "and", "conditions": conditions}]
+    entity_filter = EntityFilter.from_config(
+        {"entities": [{"lock.front_door": {"conditions": conditions}}]}
+    )
+    assert await entity_filter.async_is_allowed(condition_hass, "lock.front_door")
+    # False first skips the missing entity; missing first observes an error that
+    # HA suppresses when it subsequently encounters the false condition.
+    if reverse:
+        condition_hass.states.get.assert_not_called()
+    else:
+        condition_hass.states.get.assert_called_once_with("input_boolean.missing")
+
+
+@pytest.mark.parametrize("state", ["unknown", "unavailable", "off", "on"])
+@pytest.mark.parametrize("mode", ["include", "exclude"])
+async def test_ha_state_mismatch_is_not_an_evaluation_error(
+    condition_hass, state, mode
+):
+    """Existing unknown/unavailable entities follow HA state comparison semantics."""
+    condition_hass.states.get.return_value = State("input_boolean.flag", state)
+    entity_filter = EntityFilter.from_config(
+        {
+            "mode": mode,
+            "entities": [
+                {
+                    "lock.front_door": {
+                        "conditions": [
+                            {
+                                "condition": "state",
+                                "entity_id": "input_boolean.flag",
+                                "state": "on",
+                            }
+                        ]
+                    }
+                }
+            ],
+        }
+    )
+    assert await entity_filter.async_is_allowed(condition_hass, "lock.front_door") is (
+        (state == "on") if mode == "include" else (state != "on")
+    )

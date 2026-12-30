@@ -23,7 +23,7 @@ import homeassistant.util.dt as dt_util
 from ..const import CONF_BLOCKING, CONF_ENTITY_FILTER, EVENT_AUTOMATION_REGISTERED
 from ..exceptions import CallServiceError, NativeNotFound
 from .base import Function
-from .entity_filter import EntityFilter, validate_entity_filter_config
+from .entity_filter import EntityFilter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class NativeFunction(Function):
             vol.Schema(
                 {
                     vol.Required("name"): str,
-                    vol.Optional(CONF_ENTITY_FILTER): validate_entity_filter_config,
+                    vol.Optional(CONF_ENTITY_FILTER): EntityFilter.from_config,
                     vol.Optional(CONF_BLOCKING): bool,
                 }
             )

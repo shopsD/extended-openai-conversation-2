@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import logging
+from types import MappingProxyType
 from typing import Any
 
 import probatio as vol
@@ -64,11 +65,16 @@ _ENTITY_RULE_SCHEMA = vol.Schema(
 )
 
 
-def _entity_rules(value: Any) -> list[dict[str, Any]]:
+def _entity_rules(value: Any) -> dict[str, dict[str, Any]]:
     """Normalize plain IDs and single-entity mappings without ambiguous duplicates."""
-    entries = []
-    seen = set()
-    for entry in cv.ensure_list(value):
+    entries = {}
+    # A mapping is the canonical form and can be validated again after loading.
+    rules = (
+        [{key: rule} for key, rule in value.items()]
+        if isinstance(value, dict)
+        else cv.ensure_list(value)
+    )
+    for entry in rules:
         if isinstance(entry, str):
             entity_id, rule = cv.entity_id(entry), _ENTITY_RULE_SCHEMA({})
         elif isinstance(entry, dict) and len(entry) == 1:
@@ -78,10 +84,9 @@ def _entity_rules(value: Any) -> list[dict[str, Any]]:
             raise vol.Invalid(
                 "each entity rule must be an entity ID or a single-entity mapping"
             )
-        if entity_id in seen:
+        if entity_id in entries:
             raise vol.Invalid(f"duplicate entity rule: {entity_id}")
-        seen.add(entity_id)
-        entries.append({entity_id: rule})
+        entries[entity_id] = rule
     return entries
 
 
@@ -107,26 +112,61 @@ def validate_entity_filter_config(value: Any) -> dict[str, Any]:
     return dict(ENTITY_FILTER_SCHEMA(value))
 
 
+def _freeze_config(value: Any) -> Any:
+    """Detach nested YAML containers and make prepared conditions read-only."""
+    if isinstance(value, dict):
+        return MappingProxyType(
+            {key: _freeze_config(item) for key, item in value.items()}
+        )
+    if isinstance(value, list):
+        return tuple(_freeze_config(item) for item in value)
+    return value
+
+
+def _condition_config(value: Any) -> Any:
+    """Give HA fresh mutable containers without exposing the prepared policy."""
+    if isinstance(value, Mapping):
+        return {key: _condition_config(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_condition_config(item) for item in value]
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class _EntityRule:
+    mode: str
+    conditions: tuple[Any, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class EntityFilter:
-    """Apply conditional entity rules and an independent regular-expression deny."""
+    """Prepared, immutable runtime policy, separate from stored YAML."""
 
     mode: str
-    entities: dict[str, dict[str, Any]]
+    entities: Mapping[str, _EntityRule]
     deny_pattern: str
     regex_timeout: float
 
     @classmethod
-    def from_config(cls, config: dict[str, Any]) -> EntityFilter:
+    def from_config(cls, config: dict[str, Any] | EntityFilter) -> EntityFilter:
         """Create an entity filter from validated configuration."""
+        if isinstance(config, cls):
+            return config
         validated = validate_entity_filter_config(config)
+        mode = validated[CONF_ENTITY_FILTER_MODE]
         return cls(
-            mode=validated[CONF_ENTITY_FILTER_MODE],
-            entities={
-                entity_id: rule
-                for entry in validated[CONF_ENTITY_FILTER_ENTITIES]
-                for entity_id, rule in entry.items()
-            },
+            mode=mode,
+            entities=MappingProxyType(
+                {
+                    entity_id: _EntityRule(
+                        mode=rule.get(CONF_ENTITY_FILTER_MODE, mode),
+                        conditions=_freeze_config(rule[CONF_CONDITIONS]),
+                    )
+                    for entity_id, rule in validated[
+                        CONF_ENTITY_FILTER_ENTITIES
+                    ].items()
+                }
+            ),
             deny_pattern=validated[CONF_ENTITY_FILTER_DENY_PATTERN],
             regex_timeout=validated[CONF_ENTITY_FILTER_REGEX_TIMEOUT],
         )
@@ -136,7 +176,9 @@ class EntityFilter:
         if self.deny_pattern:
             try:
                 if regex.fullmatch(
-                    self.deny_pattern, entity_id, timeout=self.regex_timeout
+                    self.deny_pattern,
+                    entity_id,
+                    timeout=self.regex_timeout,
                 ):
                     return False
             except TimeoutError:
@@ -146,38 +188,18 @@ class EntityFilter:
             return self.mode == ENTITY_FILTER_MODE_EXCLUDE
 
         matches = True
-        if rule[CONF_CONDITIONS]:
+        if rule.conditions:
             try:
-                config = await condition.async_validate_condition_config(
-                    hass,
-                    cv.CONDITION_SCHEMA(
-                        {
-                            "condition": "and",
-                            CONF_CONDITIONS: rule[CONF_CONDITIONS],
-                        }
-                    ),
+                matches = await _async_conditions_match(
+                    hass, entity_id, _condition_config(rule.conditions)
                 )
-                checker = await condition.async_from_config(hass, config)
-                try:
-                    # HA exposes either a checker object or a legacy callable.
-                    if callable(checker):
-                        matches = checker(hass, {"entity_id": entity_id}) is True
-                    else:
-                        matches = (
-                            checker.async_check(variables={"entity_id": entity_id})
-                            is True
-                        )
-                finally:
-                    if unload := getattr(checker, "async_unload", None):
-                        unload()
             except Exception:
                 _LOGGER.exception(
                     "Unable to evaluate entity filter conditions for %s; denying access",
                     entity_id,
                 )
                 return False
-        mode = rule.get(CONF_ENTITY_FILTER_MODE, self.mode)
-        return matches if mode == ENTITY_FILTER_MODE_INCLUDE else not matches
+        return matches if rule.mode == ENTITY_FILTER_MODE_INCLUDE else not matches
 
     async def async_validate(
         self, hass: HomeAssistant, entity_ids: Collection[str]
@@ -192,3 +214,20 @@ class EntityFilter:
         )
         if denied:
             raise EntityAccessDenied(denied)
+
+
+async def _async_conditions_match(
+    hass: HomeAssistant, entity_id: str, conditions: list[Any]
+) -> bool:
+    """Evaluate using HA semantics and release each short-lived checker."""
+    config = await condition.async_validate_condition_config(
+        hass, cv.CONDITION_SCHEMA({"condition": "and", CONF_CONDITIONS: conditions})
+    )
+    checker = await condition.async_from_config(hass, config)
+    try:
+        if callable(checker):
+            return checker(hass, {"entity_id": entity_id}) is True
+        return checker.async_check(variables={"entity_id": entity_id}) is True
+    finally:
+        if unload := getattr(checker, "async_unload", None):
+            unload()

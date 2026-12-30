@@ -11,7 +11,7 @@ from homeassistant.helpers import config_validation as cv, llm
 
 from ..const import CONF_ENTITY_FILTER
 from .base import Function
-from .entity_filter import EntityFilter, validate_entity_filter_config
+from .entity_filter import EntityFilter
 
 
 class TemplateFunction(Function):
@@ -22,7 +22,7 @@ class TemplateFunction(Function):
                 {
                     vol.Required("value_template"): cv.template,
                     vol.Optional("parse_result"): bool,
-                    vol.Optional(CONF_ENTITY_FILTER): validate_entity_filter_config,
+                    vol.Optional(CONF_ENTITY_FILTER): EntityFilter.from_config,
                 }
             )
         )

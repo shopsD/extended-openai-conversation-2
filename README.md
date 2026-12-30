@@ -354,8 +354,9 @@ access when its conditions are true and allows access when they are false while 
 `not`, state and template conditions are supported. Templates can reference
 `entity_id`, which is the entity being checked. Conditions are evaluated against live
 state on each access, including both scheduling and execution of delayed service
-calls. Malformed or duplicate entity rules are rejected during configuration.
-Condition setup/evaluation errors deny access and are logged
+calls. Malformed rules and repeated entity IDs in the `entities` list are rejected
+during configuration.
+Condition setup/evaluation errors reported by Home Assistant deny access and are also logged.
 
 `deny_pattern` is always an independent hard deny matched against the complete
 entity ID. It does not follow or invert with `mode`. Use a regular expression to specify what entities to match. Entities can still be manually specified in the main prompt
