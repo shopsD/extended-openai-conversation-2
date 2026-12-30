@@ -1,15 +1,55 @@
 # EOAIC2: Extended OpenAI Conversation 2
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-[![GitHub Release](https://img.shields.io/github/v/release/outsharked/extended-openai-conversation-2)](https://github.com/outsharked/extended-openai-conversation-2/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/shopsD/extended-openai-conversation-2)](https://github.com/shopsD/extended-openai-conversation-2/releases)
 
-This is custom component of Home Assistant.
+> [!IMPORTANT]
+> **EOAIC2 is moving to [shopsD/extended_openai_conversation](https://github.com/shopsD/extended_openai_conversation).**
+> This repository will be archived at the end of January 2027. The new repository is a direct fork of
+> [@jekalmin's original project](https://github.com/jekalmin/extended_openai_conversation).
+> It brings the EOAIC2 features into the fork so we can keep up with upstream
+> changes and contribute improvements back to the original project.
 
-> **This is a continuation of
-> [jekalmin/extended_openai_conversation](https://github.com/jekalmin/extended_openai_conversation)**,
-> published as an independent repository (not a GitHub fork) because the
-> original project has gone unmaintained. Full credit for the original design
-> and implementation goes to [@jekalmin](https://github.com/jekalmin).
+## Migrating from EOAIC2
+
+Before removing EOAIC2, check that a [release of the new fork](https://github.com/shopsD/extended_openai_conversation/releases)
+is available. If there are no releases yet, keep using EOAIC2.
+
+Both versions use the same Home Assistant integration domain,
+`extended_openai_conversation`. Your existing agents and settings should carry
+over when you replace the integration files. You cannot install both versions
+side by side.
+
+> [!WARNING]
+> Back up Home Assistant before you start. **Do not delete the integration
+> from Settings > Devices & Services.** This would remove your configuration.
+
+### HACS
+
+1. In HACS, find **EOAIC2: Extended OpenAI Conversation 2**. Open its three-dot menu and select **Remove**.
+2. Open **Custom repositories** from the HACS menu. Remove `shopsD/extended-openai-conversation-2` or `jamietre/extended-openai-conversation-2`if it is still listed.
+3. Add `https://github.com/shopsD/extended_openai_conversation` as an **Integration**.
+4. Download **Extended OpenAI Conversation** from **shopsD**. Check the repository owner as the original project has the same name.
+5. Restart Home Assistant once the new download has finished.
+
+### Manual installation
+
+1. Download and extract the [latest release](https://github.com/shopsD/extended_openai_conversation/releases/latest).
+2. Replace the entire `custom_components/extended_openai_conversation` directory in your Home Assistant configuration with the corresponding directory from the release.
+3. Restart Home Assistant.
+
+### After migrating
+
+Check that your existing agents appear under **Settings > Devices & Services**
+and test a conversation. If your configuration is missing, restore your backup
+and [report the issue in the new repository](https://github.com/shopsD/extended_openai_conversation/issues)
+with your Home Assistant version, previous EOAIC2 version and relevant logs.
+Remove any API keys or personal information from the logs before sharing them.
+
+## About EOAIC2
+
+EOAIC2 is a custom integration for Home Assistant. Credit for the original
+design and implementation goes to [@jekalmin](https://github.com/jekalmin).
 
 Derived from
 [OpenAI Conversation](https://www.home-assistant.io/integrations/openai_conversation/)
@@ -39,6 +79,9 @@ general, you just have to let model know what devices you have by
 [exposing entities](#preparation)
 
 ## Installation
+
+These instructions install the old EOAIC2 release. To move to the new fork,
+follow [Migrating from EOAIC2](#migrating-from-eoaic2).
 
 ### HACS (recommended)
 
@@ -73,7 +116,7 @@ general, you just have to let model know what devices you have by
 
    </details>
 
-## Migrating from the original repository
+## Migrating from the original repository to EOAIC2 (legacy)
 
 This repository keeps the same integration domain
 (`extended_openai_conversation`) as the original, so it's a drop-in replacement.
